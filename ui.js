@@ -4,7 +4,68 @@ const $ = s => document.querySelector(s);
 const esc = s => String(s == null ? '' : s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 let tab = 'menu', weekStart = (() => { const n = new Date(), m = mondayOf(n); return n.getDay() === 0 ? addDays(m, 7) : m; })(), recQ = '', recTag = '', prodQ = '', useFridge = true, installEvt = null;
+let formPhotos = [], recFlt = '';
 let detailId = null, detailServ = 1, pickCtx = null, pendingRecipe = null, modalPushed = false;
+
+/* ---------- фото (хранятся в IndexedDB, в рецепте только id) ---------- */
+const photoCache = new Map();
+let _db = null;
+function idb() {
+  if (_db) return _db;
+  _db = new Promise((res, rej) => {
+    if (typeof indexedDB === 'undefined') return rej(new Error('no idb'));
+    const q = indexedDB.open('menuapp-photos', 1);
+    q.onupgradeneeded = () => q.result.createObjectStore('p');
+    q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error);
+  });
+  return _db;
+}
+function idbOp(mode, fn) { return idb().then(db => new Promise((res, rej) => { const tx = db.transaction('p', mode); fn(tx.objectStore('p')); tx.oncomplete = () => res(); tx.onerror = () => rej(tx.error); })); }
+function putPhoto(id, data) { photoCache.set(id, data); return idbOp('readwrite', s => s.put(data, id)); }
+function delPhoto(id) { photoCache.delete(id); return idbOp('readwrite', s => s.delete(id)).catch(() => {}); }
+function loadPhotos() {
+  return idb().then(db => new Promise(res => {
+    const tx = db.transaction('p'), c = tx.objectStore('p').openCursor();
+    c.onsuccess = () => { const cur = c.result; if (cur) { photoCache.set(cur.key, cur.value); cur.continue(); } };
+    tx.oncomplete = () => res(); tx.onerror = () => res();
+  })).catch(() => {});
+}
+function gcPhotos() { const used = new Set(S.recipes.flatMap(r => r.photos || [])); for (const id of [...photoCache.keys()]) if (!used.has(id)) delPhoto(id); }
+function clearPhotos() { for (const id of [...photoCache.keys()]) delPhoto(id); }
+function readPhoto(file) {
+  return new Promise((res, rej) => {
+    const url = URL.createObjectURL(file), img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 1000 / Math.max(img.width, img.height)), c = document.createElement('canvas');
+      c.width = Math.round(img.width * k); c.height = Math.round(img.height * k);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      URL.revokeObjectURL(url); res(c.toDataURL('image/jpeg', 0.75));
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error('bad image')); };
+    img.src = url;
+  });
+}
+async function addPhotos(files) {
+  let n = 0;
+  for (const f of files) {
+    try {
+      const d = await readPhoto(f), id = uid();
+      try { await putPhoto(id, d); } catch (e) { toast('Фото может не сохраниться после закрытия приложения'); }
+      formPhotos.push(id); n++;
+    } catch (e) { toast('Не удалось обработать фото'); }
+  }
+  if (n) drawFormPhotos();
+}
+function drawFormPhotos() {
+  const b = $('#f_photos'); if (!b) return;
+  b.innerHTML = formPhotos.length ? `<div class="pgrid">${formPhotos.map(id => `<div class="pth"><img src="${photoCache.get(id) || ''}" alt=""><button type="button" data-a="rmPhoto" data-id="${id}">✕</button></div>`).join('')}</div>` : '<div class="mu" style="margin-bottom:6px">Фото пока нет</div>';
+}
+function thumb(r) { const d = (r.photos || []).map(id => photoCache.get(id)).find(Boolean); return d ? `<img class="th" src="${d}" alt="">` : ''; }
+function gallery(r) { const ds = (r.photos || []).map(id => photoCache.get(id)).filter(Boolean); return ds.length ? `<div class="gal">${ds.map(d => `<img src="${d}" alt="">`).join('')}</div>` : ''; }
+
+function badges(r) { return (r.fav ? '♥ ' : '') + (r.cooked > 0 ? '✔ ' : ''); }
+function times(n) { const a = n % 10, b = n % 100; return n + (a >= 2 && a <= 4 && (b < 10 || b >= 20) ? ' раза' : ' раз'); }
+function flagOk(r) { return !recFlt || (recFlt === 'fav' ? r.fav : recFlt === 'cooked' ? r.cooked > 0 : !(r.cooked > 0)); }
 
 /* ---------- мелкие помощники ---------- */
 function toast(t) { const el = $('#toast'); el.textContent = t; el.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(() => { el.hidden = true; }, 2200); }
@@ -55,7 +116,7 @@ function viewMenu() {
       (plan[m[0]] || []).forEach((it, idx) => {
         const r = recipeById(it.rid); if (!r) return;
         const per = recipeKbju(r).per, s = it.serv || 1;
-        h += `<div class="row" style="padding:3px 0"><div class="sp"><a class="b" data-a="openR" data-id="${r.id}">${esc(r.name)}</a><div class="mu">${Math.round(per.k * s)} ккал</div></div>
+        h += `<div class="row" style="padding:3px 0"><div class="sp"><a class="b" data-a="openR" data-id="${r.id}">${badges(r)}${esc(r.name)}</a><div class="mu">${Math.round(per.k * s)} ккал</div></div>
           <button class="btn sec sm" data-a="serv" data-k="${k}" data-m="${m[0]}" data-i="${idx}" data-d="-1">−</button><span class="b">${fmtNum(s)}</span>
           <button class="btn sec sm" data-a="serv" data-k="${k}" data-m="${m[0]}" data-i="${idx}" data-d="1">+</button>
           <button class="btn red sm" data-a="rmItem" data-k="${k}" data-m="${m[0]}" data-i="${idx}">✕</button></div>`;
@@ -75,7 +136,7 @@ function pickRecipe(k, m) {
 function fillPick(q) {
   const m = pickCtx.m, tag = MEALS.find(x => x[0] === m)[2], n = norm(q);
   const list = S.recipes.filter(r => !n || norm(r.name).includes(n)).sort((a, b) => ((b.tags || []).includes(tag) ? 1 : 0) - ((a.tags || []).includes(tag) ? 1 : 0) || a.name.localeCompare(b.name, 'ru'));
-  $('#plst').innerHTML = list.length ? list.map(r => `<div class="card" data-a="pickDo" data-id="${r.id}"><div class="b">${esc(r.name)}</div>${chips(recipeKbju(r).per)}</div>`).join('') : '<div class="empty">Ничего не найдено</div>';
+  $('#plst').innerHTML = list.length ? list.map(r => `<div class="card" data-a="pickDo" data-id="${r.id}"><div class="b">${badges(r)}${esc(r.name)}</div>${chips(recipeKbju(r).per)}</div>`).join('') : '<div class="empty">Ничего не найдено</div>';
 }
 
 /* ----- Покупки ----- */
@@ -106,16 +167,17 @@ function viewShop() {
 }
 
 /* ----- Рецепты ----- */
-function viewRecipes() { return `<input id="rq" placeholder="Поиск рецепта" value="${esc(recQ)}" autocomplete="off" style="margin-bottom:8px"><div class="chips" id="rtags"></div><div id="rlist"></div>`; }
+function viewRecipes() { return `<input id="rq" placeholder="Поиск рецепта" value="${esc(recQ)}" autocomplete="off" style="margin-bottom:8px"><div class="chips" id="rflt"></div><div class="chips" id="rtags"></div><div id="rlist"></div>`; }
 function fillRecipeList() {
   const tags = [...new Set(S.recipes.flatMap(r => r.tags || []))].sort();
+  $('#rflt').innerHTML = [['', 'Все'], ['fav', '♥ Любимые'], ['cooked', '✔ Готовил'], ['new', 'Ещё не готовил']].map(([v, l]) => `<button class="chip${recFlt === v ? ' on' : ''}" data-a="flt" data-v="${v}">${l}</button>`).join('');
   $('#rtags').innerHTML = tags.length ? `<button class="chip${recTag ? '' : ' on'}" data-a="tag" data-t="">Все</button>` + tags.map(t => `<button class="chip${recTag === t ? ' on' : ''}" data-a="tag" data-t="${esc(t)}">${esc(t)}</button>`).join('') : '';
   const n = norm(recQ);
-  const list = S.recipes.filter(r => (!n || norm(r.name).includes(n) || (r.ingredients || []).some(i => norm(i.name).includes(n))) && (!recTag || (r.tags || []).includes(recTag))).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
+  const list = S.recipes.filter(r => (!n || norm(r.name).includes(n) || (r.ingredients || []).some(i => norm(i.name).includes(n))) && (!recTag || (r.tags || []).includes(recTag)) && flagOk(r)).sort((a, b) => a.name.localeCompare(b.name, 'ru'));
   if (!list.length) { $('#rlist').innerHTML = `<div class="empty">${S.recipes.length ? 'Ничего не найдено' : 'Рецептов пока нет.<br>Нажмите «＋ Рецепт» вверху или загрузите файл в разделе «Ещё» → «Импорт».'}</div>`; return; }
   $('#rlist').innerHTML = list.map(r => {
     const kb = recipeKbju(r);
-    return `<div class="card" data-a="openR" data-id="${r.id}"><div class="b">${esc(r.name)}</div><div class="mu">${r.time ? esc(r.time) + ' · ' : ''}${r.servings} порц. · на порцию:</div>${chips(kb.per)}${kb.missing.length ? `<div class="warn">⚠ КБЖУ неполное: нет данных по «${esc(kb.missing.slice(0, 3).join('», «'))}»${kb.missing.length > 3 ? ' и др.' : ''}</div>` : ''}</div>`;
+    return `<div class="card rc" data-a="openR" data-id="${r.id}">${thumb(r)}<div class="sp"><div class="b">${badges(r)}${esc(r.name)}</div><div class="mu">${r.time ? esc(r.time) + ' · ' : ''}${r.servings} порц. · на порцию:</div>${chips(kb.per)}${kb.missing.length ? `<div class="warn">⚠ КБЖУ неполное: нет данных по «${esc(kb.missing.slice(0, 3).join('», «'))}»${kb.missing.length > 3 ? ' и др.' : ''}</div>` : ''}</div></div>`;
   }).join('');
 }
 function recipeDetail(id, serv) {
@@ -124,11 +186,13 @@ function recipeDetail(id, serv) {
   const kb = recipeKbju(r), f = detailServ / Math.max(1, r.servings);
   const ings = (r.ingredients || []).map(i => `<div class="row" style="padding:4px 0;border-bottom:1px solid var(--bd)"><span class="sp">${esc(i.name)}</span><span class="b">${i.amount > 0 ? fmtNum(i.amount * f) + ' ' + esc(i.unit) : 'по вкусу'}</span></div>`).join('');
   const steps = String(r.steps || '').split('\n').filter(s => s.trim()).map((s, n) => `<div class="step"><b>${n + 1}.</b> ${esc(s.replace(/^\s*\d+[.)]\s*/, ''))}</div>`).join('');
-  modal(`<h2>${esc(r.name)}</h2><div class="mu">${r.time ? esc(r.time) + ' · ' : ''}${(r.tags || []).map(esc).join(', ')}</div>
+  modal(`<h2>${esc(r.name)}</h2>${gallery(r)}<div class="mu">${r.time ? esc(r.time) + ' · ' : ''}${(r.tags || []).map(esc).join(', ')}</div>
     <div class="mu" style="margin-top:8px">КБЖУ на 1 порцию:</div>${chips(kb.per)}${kb.missing.length ? `<div class="warn">⚠ Не посчитано: ${esc(kb.missing.join(', '))}. Добавьте эти продукты в базу.</div>` : ''}
     <div class="row" style="margin:14px 0 4px"><div class="sp b">Ингредиенты на</div><button class="btn sec sm" data-a="dserv" data-d="-1">−</button><span class="b">${fmtNum(detailServ)} порц.</span><button class="btn sec sm" data-a="dserv" data-d="1">+</button></div>${ings}
     ${steps ? `<div class="b" style="margin:14px 0 4px">Приготовление</div>${steps}` : ''}${r.note ? `<div class="mu" style="margin-top:10px">${esc(r.note)}</div>` : ''}
-    <div class="hl" style="margin-top:16px"><button class="btn" data-a="toMenu" data-id="${r.id}">В меню</button><button class="btn sec" data-a="cooked" data-id="${r.id}">Приготовил: списать продукты</button></div>
+    <div class="hl" style="margin-top:16px"><button class="btn${r.fav ? '' : ' sec'}" data-a="fav" data-id="${r.id}">${r.fav ? '♥ Любимое' : '♡ В любимое'}</button><button class="btn sec" data-a="done" data-id="${r.id}">✔ Приготовил</button></div>
+    <div class="mu" style="margin-bottom:8px">${r.cooked > 0 ? `Приготовлено ${times(r.cooked)}${r.lastCooked ? ', последний раз ' + fmtDay(new Date(r.lastCooked + 'T12:00:00')) : ''} · <a data-a="undone" data-id="${r.id}" style="text-decoration:underline">сбросить</a>` : 'Ещё не готовили'}</div>
+    <button class="btn full" style="margin-bottom:8px" data-a="toMenu" data-id="${r.id}">В меню</button>
     <div class="hl"><button class="btn sec" data-a="editRecipe" data-id="${r.id}">Изменить</button><button class="btn red" data-a="delRecipe" data-id="${r.id}">Удалить</button></div>
     <button class="btn sec full" data-a="closeModal">Закрыть</button>`);
 }
@@ -144,6 +208,7 @@ function ingRow(i) {
 }
 function recipeForm(id, draft) {
   const r = draft || recipeById(id) || { servings: 2, ingredients: [{}, {}, {}], tags: [] };
+  formPhotos = (r.photos || []).slice();
   modal(`<h2>${id ? 'Редактировать рецепт' : 'Новый рецепт'}</h2>
     <label>Название</label><input id="f_name" value="${esc(r.name || '')}">
     <div class="row"><div class="sp"><label>Порций</label><input id="f_serv" type="number" min="1" value="${r.servings || 2}"></div><div class="sp"><label>Время</label><input id="f_time" placeholder="30 мин" value="${esc(r.time || '')}"></div></div>
@@ -151,13 +216,14 @@ function recipeForm(id, draft) {
     <label>Ингредиенты — на весь рецепт</label><div id="f_ings">${(r.ingredients && r.ingredients.length ? r.ingredients : [{}]).map(ingRow).join('')}</div>
     <button type="button" class="btn sec sm" data-a="addIng">＋ Ингредиент</button>
     <div class="card" id="f_kb" style="margin-top:12px"></div>
+    <label>Фото блюда</label><div id="f_photos"></div><button type="button" class="btn sec sm" data-a="addPhoto">📷 Добавить фото</button><input type="file" id="f_photo" accept="image/*" multiple hidden>
     <label>Приготовление (каждый шаг с новой строки)</label><textarea id="f_steps">${esc(r.steps || '')}</textarea>
     <div class="hl" style="margin-top:14px"><button class="btn sec" data-a="closeModal">Отмена</button><button class="btn" data-a="saveRecipe" data-id="${id || ''}">Сохранить</button></div>`);
-  updateFormKbju();
+  drawFormPhotos(); updateFormKbju();
 }
 function readRecipeForm() {
   return {
-    name: $('#f_name').value.trim(), servings: Math.max(1, parseInt($('#f_serv').value) || 1), time: $('#f_time').value.trim(),
+    photos: formPhotos.slice(), name: $('#f_name').value.trim(), servings: Math.max(1, parseInt($('#f_serv').value) || 1), time: $('#f_time').value.trim(),
     tags: $('#f_tags').value.split(',').map(t => norm(t)).filter(Boolean), steps: $('#f_steps').value,
     ingredients: [...document.querySelectorAll('#f_ings .ing')].map(row => ({ name: row.querySelector('.i_n').value.trim(), amount: parseAmount(row.querySelector('.i_a').value), unit: row.querySelector('.i_u').value })).filter(i => i.name)
   };
@@ -172,17 +238,20 @@ function updateFormKbju() {
 /* ----- Холодильник ----- */
 function viewFridge() {
   let h = `<div class="card"><div class="row"><input id="fn" list="plist" placeholder="Продукт" class="sp" autocomplete="off"><input id="fa" type="text" inputmode="decimal" placeholder="Кол." style="width:76px"><select id="fu" style="width:84px">${unitOptions('г')}</select></div><button class="btn full" style="margin-top:8px" data-a="addFridge">Добавить в холодильник</button></div>`;
-  if (S.fridge.length) {
-    h += S.fridge.map(f => `<div class="check"><span class="sp">${esc(f.name)}</span><a class="b" data-a="editFridge" data-id="${f.id}">${f.amount > 0 ? fmtNum(f.amount) + ' ' + esc(f.unit) : 'есть'}</a><button class="btn red sm" data-a="rmFridge" data-id="${f.id}">✕</button></div>`).join('');
-    h += `<div class="b" style="margin:20px 2px 8px;font-size:17px">Что можно приготовить</div>`;
-    const rank = rankByFridge().slice(0, 15);
-    if (!rank.length) h += `<div class="mu">Пока нет рецептов, подходящих под ваши продукты.</div>`;
-    for (const x of rank) {
-      const pc = Math.round(x.score * 100);
-      h += `<div class="card" data-a="openR" data-id="${x.r.id}"><div class="row"><div class="sp b">${esc(x.r.name)}</div><span class="b" style="color:${pc >= 99 ? 'var(--g)' : 'var(--mu)'}">${pc}%</span></div><div class="bar"><div style="width:${pc}%"></div></div>${chips(x.kb)}
-        ${x.missing.length ? `<div class="mu" style="margin-top:4px">Не хватает: ${esc(x.missing.slice(0, 6).map(m => m.name + (m.qty && m.qty !== 'по вкусу' ? ' (' + m.qty + ')' : '')).join(', '))}</div>` : '<div class="mu" style="margin-top:4px;color:var(--g)">Всё есть — можно готовить!</div>'}</div>`;
-    }
-  } else h += `<div class="empty">Добавьте продукты, которые есть дома — приложение подскажет, что из них приготовить.<br>Купленное из списка покупок можно перенести сюда одной кнопкой.</div>`;
+  const hasF = S.fridge.length > 0, season = !!S.settings.season, flt = S.settings.sugFilter || '';
+  if (hasF) h += S.fridge.map(f => `<div class="check"><span class="sp">${esc(f.name)}</span><a class="b" data-a="editFridge" data-id="${f.id}">${f.amount > 0 ? fmtNum(f.amount) + ' ' + esc(f.unit) : 'есть'}</a><button class="btn red sm" data-a="rmFridge" data-id="${f.id}">✕</button></div>`).join('');
+  h += `<div class="b" style="margin:20px 2px 8px;font-size:17px">Что можно приготовить</div>
+    <label class="row" style="margin:4px 0 8px;color:var(--tx);font-size:15px"><input type="checkbox" style="width:22px;height:22px;flex:none" data-a="togSeason" ${season ? 'checked' : ''}><span>Учитывать сезонные продукты <span class="mu">(сейчас: ${SEASON_NAMES[seasonOfDate(new Date())]})</span></span></label>
+    <div class="chips">${[['', 'Все блюда'], ['fav', '♥ Любимые'], ['new', 'Ещё не готовил']].map(([v, l]) => `<button class="chip${flt === v ? ' on' : ''}" data-a="sugFlt" data-v="${v}">${l}</button>`).join('')}</div>`;
+  if (!hasF && !season) return h + `<div class="empty">Добавьте продукты, которые есть дома — приложение подскажет, что из них приготовить.<br>Или включите сезонные продукты — тогда блюда подберутся по времени года.<br>Купленное из списка покупок можно перенести сюда одной кнопкой.</div>`;
+  const rank = rankSuggestions({ season, filter: flt }).slice(0, 20);
+  if (!rank.length) h += `<div class="mu">Подходящих рецептов не нашлось${flt ? ' — попробуйте «Все блюда»' : ''}.</div>`;
+  for (const x of rank) {
+    const pc = Math.round(x.score * 100);
+    h += `<div class="card" data-a="openR" data-id="${x.r.id}"><div class="row"><div class="sp b">${badges(x.r)}${esc(x.r.name)}</div>${hasF ? `<span class="b" style="color:${pc >= 99 ? 'var(--g)' : 'var(--mu)'}">${pc}%</span>` : ''}</div>${hasF ? `<div class="bar"><div style="width:${pc}%"></div></div>` : ''}${chips(x.kb)}
+      ${x.season && x.season.items.length ? `<div class="mu" style="margin-top:4px">🌿 Сезонное: ${esc(x.season.items.slice(0, 5).join(', '))}</div>` : ''}
+      ${hasF ? (x.missing.length ? `<div class="mu" style="margin-top:4px">Не хватает: ${esc(x.missing.slice(0, 6).map(m => m.name + (m.qty && m.qty !== 'по вкусу' ? ' (' + m.qty + ')' : '')).join(', '))}</div>` : '<div class="mu" style="margin-top:4px;color:var(--g)">Всё есть — можно готовить!</div>') : ''}</div>`;
+  }
   return h;
 }
 
@@ -217,7 +286,19 @@ function productForm(id, name) {
 
 /* ---------- действия ---------- */
 const ACT = {
-  closeModal: () => closeModal(),
+  flt: t => { recFlt = t.dataset.v; fillRecipeList(); },
+  sugFlt: t => { S.settings.sugFilter = t.dataset.v; save(); render(); },
+  togSeason: t => { S.settings.season = t.checked; save(); render(); },
+  fav: t => { const f = toggleFav(t.dataset.id); toast(f ? 'Добавлено в любимые' : 'Убрано из любимых'); render(); recipeDetail(t.dataset.id, detailServ); },
+  done: t => {
+    const r = recipeById(t.dataset.id); markCooked(r.id);
+    if (S.fridge.length && confirm('Списать использованные продукты из холодильника?')) { consumeFromFridge(r, detailServ / Math.max(1, r.servings)); save(); }
+    toast('Отмечено: приготовлено'); render(); recipeDetail(r.id, detailServ);
+  },
+  undone: t => { resetCooked(t.dataset.id); render(); recipeDetail(t.dataset.id, detailServ); },
+  closeModal: () => { closeModal(); if (!pendingRecipe) { formPhotos = []; gcPhotos(); } },
+  addPhoto: () => $('#f_photo').click(),
+  rmPhoto: t => { formPhotos = formPhotos.filter(id => id !== t.dataset.id); drawFormPhotos(); },
   wk: t => { weekStart = addDays(weekStart, +t.dataset.d); render(); },
   back: () => { tab = 'more'; render(); },
   goProducts: () => { tab = 'products'; render(); },
@@ -257,14 +338,14 @@ const ACT = {
     if (!confirm('Удалить рецепт?')) return;
     S.recipes = S.recipes.filter(r => r.id !== t.dataset.id);
     for (const k in S.menu) for (const m of MEALS) S.menu[k][m[0]] = (S.menu[k][m[0]] || []).filter(x => x.rid !== t.dataset.id);
-    save(); closeModal(); render();
+    save(); closeModal(); render(); gcPhotos();
   },
   addIng: () => { $('#f_ings').insertAdjacentHTML('beforeend', ingRow()); },
   rmIng: t => { t.closest('.ing').remove(); updateFormKbju(); },
   saveRecipe: t => {
     const d = readRecipeForm(); if (!d.name) return toast('Введите название');
     if (t.dataset.id) Object.assign(recipeById(t.dataset.id), d); else S.recipes.push({ id: uid(), note: '', ...d });
-    save(); closeModal(); render(); toast('Рецепт сохранён');
+    save(); closeModal(); render(); toast('Рецепт сохранён'); formPhotos = []; gcPhotos();
   },
   newProductFor: t => { const sb = $('[data-a="saveRecipe"]'); pendingRecipe = { id: sb ? sb.dataset.id : '', data: readRecipeForm() }; productForm('', t.dataset.name); },
   cancelProduct: () => { const p = pendingRecipe; pendingRecipe = null; recipeForm(p.id, p.data); },
@@ -314,11 +395,11 @@ const ACT = {
 
   importPick: () => $('#imp').click(),
   export: () => {
-    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([exportData()], { type: 'application/json' }));
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([JSON.stringify({ ...JSON.parse(exportData()), photos: Object.fromEntries(photoCache) })], { type: 'application/json' }));
     a.download = 'menu-backup-' + dateKey(new Date()) + '.json'; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 3000);
   },
   install: async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice; installEvt = null; render(); },
-  reset: () => { if (confirm('Стереть ВСЕ рецепты, меню и продукты на этом устройстве?') && confirm('Точно стереть? Это нельзя отменить.')) { localStorage.removeItem(KEY); load(); save(); refreshDatalist(); tab = 'menu'; render(); } }
+  reset: () => { if (confirm('Стереть ВСЕ рецепты, меню и продукты на этом устройстве?') && confirm('Точно стереть? Это нельзя отменить.')) { localStorage.removeItem(KEY); clearPhotos(); load(); save(); refreshDatalist(); tab = 'menu'; render(); } }
 };
 
 /* ---------- события ---------- */
@@ -331,13 +412,24 @@ document.addEventListener('click', e => {
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.tagName === 'INPUT' && t.type === 'checkbox' && t.dataset.a && ACT[t.dataset.a]) return ACT[t.dataset.a](t, e);
+  if (t.id === 'f_photo' && t.files.length) { addPhotos([...t.files]); t.value = ''; return; }
   if (t.id === 'set_kcal') { S.settings.kcal = parseInt(t.value) || 0; save(); toast('Сохранено'); }
   if (t.id === 'imp' && t.files[0]) {
     const file = t.files[0], rd = new FileReader();
-    rd.onload = () => {
+    rd.onload = async () => {
       try {
-        const res = importData(JSON.parse(rd.result)); refreshDatalist(); render();
-        toast(res.full ? 'Резервная копия восстановлена' : `Рецептов добавлено: ${res.nr}, обновлено: ${res.ur}; продуктов: ${res.np}`);
+        const obj = JSON.parse(rd.result), ph = obj.photos; delete obj.photos;
+        let np = 0;
+        if (!obj.full) for (const x of obj.recipes || []) if (x && Array.isArray(x.photos)) {
+          const ids = [];
+          for (const d of x.photos) if (typeof d === 'string' && d.startsWith('data:image')) { const id = uid(); await putPhoto(id, d).catch(() => {}); ids.push(id); np++; }
+          x.photos = ids;
+        }
+        const res = importData(obj);
+        if (np) gcPhotos();
+        if (res.full && ph) { for (const [id, d] of Object.entries(ph)) await putPhoto(id, d).catch(() => {}); gcPhotos(); }
+        refreshDatalist(); render();
+        toast(res.full ? 'Резервная копия восстановлена' : `Рецептов добавлено: ${res.nr}, обновлено: ${res.ur}; продуктов: ${res.np}` + (np ? `; фото: ${np}` : ''));
       } catch (err) { toast('Не удалось прочитать файл'); }
     };
     rd.readAsText(file); t.value = '';
@@ -356,4 +448,6 @@ window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); instal
 
 /* ---------- запуск ---------- */
 load(); save(); refreshDatalist(); render();
+loadPhotos().then(() => { gcPhotos(); if ($('#modal').hidden) render(); });
+try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); } catch (e) { /* не критично */ }
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});

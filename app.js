@@ -203,34 +203,85 @@ function consumeFromFridge(recipe, factor) {
     }
   }
 }
-// Подбор блюд по продуктам в холодильнике
-function rankByFridge() {
-  const have = fridgeMap(), out = [];
-  for (const r of S.recipes) {
-    const need = [...aggregate((r.ingredients || []).map(i => ({ name: i.name, amount: i.amount, unit: i.unit }))).values()].filter(e => !isStaple(e));
-    if (!need.length) continue;
-    let sum = 0; const missing = [];
-    for (const e of need) {
-      const h = have.get(e.key);
-      let c = 0;
-      if (h) {
-        if (!(h.g > 0) && !(h.cnt > 0)) c = 1; // в холодильнике «есть», количество не указано
-        else if (e.g > 0) c = h.g > 0 ? Math.min(1, h.g / e.g) : 0.6;
-        else if (e.cnt > 0) c = h.cnt > 0 ? Math.min(1, h.cnt / e.cnt) : 0.6;
-        else c = 1;
-      }
-      sum += c;
-      if (c < 0.99) missing.push({ name: e.name, qty: fmtQty({ ...e, g: Math.max(0, e.g - (h ? h.g : 0)), cnt: Math.max(0, e.cnt - (h ? h.cnt : 0)) }), partial: c > 0 });
-    }
-    const score = sum / need.length;
-    if (score > 0) out.push({ r, score, missing, kb: recipeKbju(r).per });
+/* ============ Сезонность ============ */
+const SEASON_NAMES = { spring: 'весна', summer: 'лето', autumn: 'осень', winter: 'зима' };
+const SEASONAL = {
+  spring: ['редис', 'спаржа', 'щавель', 'шпинат', 'черемша', 'лук зелен', 'укроп', 'петрушка', 'салат', 'кинза', 'базилик', 'порей', 'картофел', 'морков', 'свекл',
+    'капуста белокоч', 'белокочанная капуста', 'клубник', 'алыч', 'яблок', 'груш', 'апельсин', 'мандарин', 'лимон', 'грейпфрут', 'киви'],
+  summer: ['огурец', 'огурц', 'помидор', 'томат', 'кабачк', 'капуста цветная', 'цветная капуста', 'стручков', 'горош', 'баклажан', 'перец болгар', 'морков', 'свекл', 'картофел', 'тыкв', 'репа', 'репы',
+    'кукуруз', 'укроп', 'петрушка', 'салат', 'кинза', 'базилик', 'лук зелен', 'гриб', 'клубник', 'черешн', 'вишн', 'смородин', 'крыжовник', 'черник', 'малин', 'яблок', 'груш', 'слива', 'арбуз', 'дыня', 'дыни', 'персик', 'абрикос', 'нектарин'],
+  autumn: ['тыкв', 'кабачк', 'баклажан', 'перец болгар', 'капуст', 'картофел', 'морков', 'свекл', 'репа', 'репы', 'редьк', 'брюкв', 'порей', 'чеснок', 'хрен', 'гриб',
+    'яблок', 'груш', 'слива', 'айва', 'айвы', 'виноград', 'клюкв', 'брусник', 'облепих', 'ежевик', 'хурм', 'инжир', 'гранат', 'фейхоа'],
+  winter: ['картофел', 'морков', 'свекл', 'репа', 'репы', 'редьк', 'брюссельск', 'капуста белокоч', 'белокочанная капуста', 'порей', 'яблок', 'груш', 'клюкв',
+    'мандарин', 'апельсин', 'лимон', 'грейпфрут', 'хурм', 'гранат', 'киви', 'банан', 'авокадо']
+};
+const NOT_FRESH = /консерв|сух|замороз|паста|собственном|сушен|молот|варен/;
+const YEAR_ROUND = /лук репчат|имбир|чеснок/;
+function seasonOfDate(d) { const m = (d || new Date()).getMonth() + 1; return m >= 3 && m <= 5 ? 'spring' : m >= 6 && m <= 8 ? 'summer' : m >= 9 && m <= 11 ? 'autumn' : 'winter'; }
+function isSeasonal(name, season) {
+  const n = norm(name);
+  if (NOT_FRESH.test(n)) return false;
+  return SEASONAL[season].some(k => n.includes(k));
+}
+// Доля сезонных продуктов среди овощей/фруктов/зелени рецепта
+function recipeSeason(r, season) {
+  const all = new Set(), items = new Set();
+  for (const ing of r.ingredients || []) {
+    const p = findProduct(ing.name), nm = norm(p ? p.name : ing.name);
+    const sea = isSeasonal(nm, season);
+    const produce = p ? (p.cat === 'Овощи и зелень' || p.cat === 'Фрукты и ягоды') : (sea || Object.keys(SEASONAL).some(s => isSeasonal(nm, s)));
+    if (!produce) continue;
+    if (YEAR_ROUND.test(nm) && !sea) continue;
+    all.add(nm); if (sea) items.add(p ? p.name : ing.name);
   }
-  out.sort((a, b) => b.score - a.score || a.missing.length - b.missing.length || a.kb.k - b.kb.k);
-  return out;
+  return { score: all.size ? items.size / all.size : 0, items: [...items] };
 }
 
+/* ============ Отметки: любимое / приготовлено ============ */
+function toggleFav(id) { const r = recipeById(id); if (!r) return false; r.fav = !r.fav; save(); return r.fav; }
+function markCooked(id, d) { const r = recipeById(id); if (!r) return; r.cooked = (r.cooked || 0) + 1; r.lastCooked = dateKey(d || new Date()); save(); }
+function resetCooked(id) { const r = recipeById(id); if (!r) return; r.cooked = 0; delete r.lastCooked; save(); }
+
+/* ============ Подбор блюд: холодильник + (по желанию) сезон ============ */
+function fridgeScore(r, have) {
+  const need = [...aggregate((r.ingredients || []).map(i => ({ name: i.name, amount: i.amount, unit: i.unit }))).values()].filter(e => !isStaple(e));
+  if (!need.length) return null;
+  let sum = 0; const missing = [];
+  for (const e of need) {
+    const h = have.get(e.key);
+    let c = 0;
+    if (h) {
+      if (!(h.g > 0) && !(h.cnt > 0)) c = 1; // в холодильнике «есть», количество не указано
+      else if (e.g > 0) c = h.g > 0 ? Math.min(1, h.g / e.g) : 0.6;
+      else if (e.cnt > 0) c = h.cnt > 0 ? Math.min(1, h.cnt / e.cnt) : 0.6;
+      else c = 1;
+    }
+    sum += c;
+    if (c < 0.99) missing.push({ name: e.name, qty: fmtQty({ ...e, g: Math.max(0, e.g - (h ? h.g : 0)), cnt: Math.max(0, e.cnt - (h ? h.cnt : 0)) }), partial: c > 0 });
+  }
+  return { score: sum / need.length, missing };
+}
+// opts: { season: bool, filter: ''|'fav'|'new', date }
+function rankSuggestions(opts) {
+  opts = opts || {};
+  const have = fridgeMap(), hasFridge = S.fridge.length > 0, season = opts.season ? seasonOfDate(opts.date) : null, out = [];
+  for (const r of S.recipes) {
+    if (opts.filter === 'fav' && !r.fav) continue;
+    if (opts.filter === 'new' && r.cooked > 0) continue;
+    const f = hasFridge ? fridgeScore(r, have) : null, se = season ? recipeSeason(r, season) : null;
+    const fs = f ? f.score : 0;
+    if (hasFridge && fs <= 0) continue;
+    if (!hasFridge && !(se && se.score > 0)) continue;
+    const total = (hasFridge ? (se ? 0.7 * fs + 0.3 * se.score : fs) : se.score) + (r.fav ? 0.03 : 0);
+    out.push({ r, score: fs, total, missing: f ? f.missing : [], season: se, kb: recipeKbju(r).per });
+  }
+  out.sort((a, b) => b.total - a.total || a.missing.length - b.missing.length || a.kb.k - b.kb.k);
+  return out;
+}
+function rankByFridge() { return rankSuggestions({}); }
+
 /* ============ Импорт / экспорт ============ */
-function cleanRecipe(x) {
+function cleanRecipe0(x) {
   if (!x || !x.name) return null;
   return {
     id: uid(), name: String(x.name).trim(),
@@ -241,6 +292,14 @@ function cleanRecipe(x) {
     note: x.note ? String(x.note) : '',
     ingredients: (x.ingredients || []).filter(i => i && i.name).map(i => ({ name: String(i.name).trim(), amount: parseAmount(i.amount), unit: normUnit(i.unit || 'г') }))
   };
+}
+// Фото в импортируемом рецепте: массив data:image/... (в приложении они заменяются на id в IndexedDB)
+function cleanRecipe(x) {
+  const r = cleanRecipe0(x);
+  if (r && Array.isArray(x.photos)) { const p = x.photos.filter(s => typeof s === 'string' && s); if (p.length) r.photos = p; }
+  if (r && x.fav) r.fav = true;
+  if (r && +x.cooked > 0) { r.cooked = Math.floor(+x.cooked); if (x.lastCooked) r.lastCooked = String(x.lastCooked); }
+  return r;
 }
 function importData(obj) {
   if (!obj || typeof obj !== 'object') throw new Error('Неверный файл');
@@ -268,5 +327,5 @@ function exportData() { return JSON.stringify({ app: 'menuapp', full: true, ...S
 /* ============ Тестовый экспорт для Node ============ */
 if (typeof module !== 'undefined') {
   module.exports = { setState: s => { S = s; }, getState: () => S, defaultState, norm, findProduct, grams, recipeKbju, aggregate, fmtQty, shoppingList, rankByFridge,
-    addToFridge, consumeFromFridge, importData, cleanRecipe, mondayOf, dateKey, addDays, dayKbju, dayPlan, load };
+    addToFridge, consumeFromFridge, importData, rankSuggestions, seasonOfDate, isSeasonal, recipeSeason, toggleFav, markCooked, resetCooked, recipeById, cleanRecipe, mondayOf, dateKey, addDays, dayKbju, dayPlan, load };
 }

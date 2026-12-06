@@ -7,6 +7,7 @@
       "name": "Омлет с помидорами",
       "servings": 2,
       "time": "15 мин",
+      "photos": [],
       "tags": ["завтрак", "быстро"],
       "ingredients": [
         { "name": "Яйцо куриное", "amount": 4, "unit": "шт" },
