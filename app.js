@@ -16,7 +16,7 @@ function norm(s) { return String(s || '').toLowerCase().replace(/ё/g, 'е').rep
 
 function defaultState() {
   return {
-    v: 1,
+    v: 1, dbVer: (typeof DB_VER !== 'undefined' ? DB_VER : 1),
     products: DEFAULT_PRODUCTS.map(a => ({ id: uid(), name: a[0], kcal: a[1], p: a[2], f: a[3], c: a[4], cat: a[5], pc: a[6] || 0 })),
     recipes: [], menu: {}, fridge: [],
     shop: { checked: {}, extra: [] },
@@ -26,6 +26,12 @@ function defaultState() {
 function load() {
   try { S = JSON.parse(localStorage.getItem(KEY)); } catch (e) { S = null; }
   if (!S || !S.products) S = defaultState();
+  const want = typeof DB_VER !== 'undefined' ? DB_VER : 1;
+  if ((S.dbVer || 1) < want) { // база продуктов выросла: добавляем недостающее, ваши правки не трогаем
+    const have = new Set(S.products.map(p => norm(p.name)));
+    for (const a of DEFAULT_PRODUCTS) if (!have.has(norm(a[0]))) S.products.push({ id: uid(), name: a[0], kcal: a[1], p: a[2], f: a[3], c: a[4], cat: a[5], pc: a[6] || 0 });
+    S.dbVer = want;
+  }
   S.recipes = S.recipes || []; S.menu = S.menu || {}; S.fridge = S.fridge || [];
   S.shop = S.shop || { checked: {}, extra: [] }; S.settings = S.settings || { kcal: 2000 };
 }
@@ -280,6 +286,77 @@ function rankSuggestions(opts) {
 }
 function rankByFridge() { return rankSuggestions({}); }
 
+/* ============ Импорт рецептов в «книжном» формате ============ */
+// Формат: { recipes: [{ title, time_min, nutrition:{kcal,protein,fat,carbs}, ingredients:[{name, amount:"3 шт. (180 г)"}], steps:[], tips, variations }] }
+const NAME_MAP = [
+  [/^яйц/, 'Яйцо куриное'], [/шампиньон/, 'Грибы шампиньоны'], [/^лук$/, 'Лук репчатый'], [/лук зелен|зелен\S* лук/, 'Лук зелёный'],
+  [/оливков/, 'Масло оливковое'], [/подсолнечн/, 'Масло подсолнечное'], [/сливочн\S* масл|масло сливочн/, 'Сливочное масло'],
+  [/цельнозерн\S* хлеб|хлеб\S* цельнозерн/, 'Хлеб цельнозерновой'], [/козий сыр|козьего/, 'Козий сыр'], [/крем-?сыр|сливочный сыр/, 'Крем-сыр'],
+  [/брынз/, 'Брынза'], [/пармезан/, 'Пармезан'], [/(^|\s)сыр/, 'Сыр твёрдый'], [/греческ\S* йогурт/, 'Йогурт греческий'],
+  [/лимонн\S* сок|сок лимон/, 'Лимонный сок'], [/черри/, 'Помидоры черри'], [/микс\S* салат|салатн\S* микс/, 'Микс салата'],
+  [/слабосол\S* лосос|лосос\S* слабосол/, 'Лосось слабосолёный'], [/бальзамик|бальзамическ/, 'Бальзамический уксус'],
+  [/соус чили|чили\S* соус/, 'Соус чили сладкий'], [/пассат|томатный соус/, 'Томатный соус (пассата)'], [/индейк/, 'Индейка филе'],
+  [/свекл/, 'Свёкла'], [/ветчин/, 'Ветчина'], [/^(черный )?перец( черный)?( молотый)?$|перец черный/, 'Перец чёрный молотый'],
+  [/^молоко/, 'Молоко 2.5%'], [/паприк/, 'Паприка'], [/чеснок сушен|сушеный чеснок/, 'Чеснок сушёный'], [/кумин|зира/, 'Кумин'],
+  [/чили\S* хлоп|хлоп\S* чили/, 'Чили хлопья'], [/^соль/, 'Соль']
+];
+function cleanIngName(s) {
+  s = String(s).replace(/\([^)]*\)/g, ' ').replace(/(\d),(\d)/g, '$1.$2').split(/\s+или\s+|\s+\/\s+/)[0].replace(/^\s*свежи[йе]\s+/i, '').replace(/\s+/g, ' ').trim();
+  const n = norm(s);
+  for (const [re, name] of NAME_MAP) if (re.test(n)) return name;
+  return s.charAt(0).toUpperCase() + s.slice(1);
+}
+function num(s) { s = String(s).replace(',', '.'); if (/^\d+\/\d+$/.test(s)) { const [a, b] = s.split('/'); return a / b; } return parseFloat(s); }
+const NUMRE = '(\\d+(?:[.,]\\d+)?(?:/\\d+)?)';
+// "3 шт. (180 г)" -> {amount:180, unit:'г'}; яйца остаются в штуках; "по вкусу" -> null
+function parseBookAmount(str, name) {
+  const s = String(str || '').toLowerCase().replace(/ё/g, 'е');
+  if (!s.trim() || /по вкусу/.test(s)) return null;
+  let m;
+  if (/^яйц/.test(norm(name)) && (m = new RegExp(NUMRE + '\\s*шт').exec(s))) return { amount: num(m[1]), unit: 'шт' };
+  if ((m = new RegExp(NUMRE + '(?:\\s*[–-]\\s*' + NUMRE + ')?\\s*(кг|гр|г|мл|л)(?![а-я])').exec(s))) {
+    let a = m[2] ? (num(m[1]) + num(m[2])) / 2 : num(m[1]);
+    const u = m[3];
+    if (u === 'кг') return { amount: a * 1000, unit: 'г' };
+    if (u === 'л') return { amount: a * 1000, unit: 'мл' };
+    return { amount: a, unit: u === 'мл' ? 'мл' : 'г' };
+  }
+  if ((m = new RegExp(NUMRE + '\\s*ст\\.?\\s*л').exec(s))) return { amount: num(m[1]), unit: 'ст.л.' };
+  if ((m = new RegExp(NUMRE + '\\s*ч\\.?\\s*л').exec(s))) return { amount: num(m[1]), unit: 'ч.л.' };
+  if ((m = new RegExp(NUMRE + '\\s*шт').exec(s))) return { amount: num(m[1]), unit: 'шт' };
+  if ((m = new RegExp(NUMRE + '\\s*зубчик').exec(s))) return { amount: num(m[1]) * 4, unit: 'г' };
+  if ((m = new RegExp(NUMRE + '\\s*ломтик').exec(s))) return { amount: num(m[1]) * 30, unit: 'г' };
+  return null;
+}
+function convertBookRecipe(b) {
+  const ings = [];
+  for (const i of b.ingredients || []) {
+    const raw = String(i.name || '').trim(), amt = String(i.amount || '');
+    if (!raw) continue;
+    if (/^специи/i.test(raw)) { // «соль 2 г, перец чёрный 0,5 г, ...» -> отдельные ингредиенты
+      for (const part of amt.split(/,\s+/)) {
+        const m = /^(.+?)\s+(\d+(?:[.,]\d+)?)\s*(г|мл)/i.exec(part.trim());
+        if (m) ings.push({ name: cleanIngName(m[1]), amount: num(m[2]), unit: m[3].toLowerCase() });
+        else if (part.trim()) ings.push({ name: cleanIngName(part.trim()) });
+      }
+      continue;
+    }
+    const a = parseBookAmount(amt, raw);
+    const names = !a && raw.includes(',') ? raw.split(/\s*,\s*/) : [raw]; // «Соль, перец — по вкусу»
+    for (const nm of names) ings.push(a ? { name: cleanIngName(nm), amount: a.amount, unit: a.unit } : { name: cleanIngName(nm) });
+  }
+  const tags = ['завтрак'].concat(Array.isArray(b.tags) ? b.tags : []);
+  if (+b.time_min > 0 && +b.time_min <= 15) tags.push('быстро');
+  if (ings.some(x => /^яйц/.test(norm(x.name)))) tags.push('яйца');
+  const k = b.nutrition || {};
+  const rec = {
+    name: b.title || b.name, servings: b.servings || 1, time: b.time_min ? b.time_min + ' мин' : (b.time || ''), tags: [...new Set(tags)],
+    steps: b.steps || [], note: [b.tips, b.variations ? 'Вариации: ' + b.variations : ''].filter(Boolean).join('\n'), ingredients: ings
+  };
+  if (+k.kcal > 0) rec.book = { k: +k.kcal, p: +k.protein || 0, f: +k.fat || 0, c: +k.carbs || 0 };
+  return rec;
+}
+
 /* ============ Импорт / экспорт ============ */
 function cleanRecipe0(x) {
   if (!x || !x.name) return null;
@@ -297,12 +374,14 @@ function cleanRecipe0(x) {
 function cleanRecipe(x) {
   const r = cleanRecipe0(x);
   if (r && Array.isArray(x.photos)) { const p = x.photos.filter(s => typeof s === 'string' && s); if (p.length) r.photos = p; }
+  if (r && x.book && +x.book.k > 0) r.book = { k: +x.book.k, p: +x.book.p || 0, f: +x.book.f || 0, c: +x.book.c || 0 };
   if (r && x.fav) r.fav = true;
   if (r && +x.cooked > 0) { r.cooked = Math.floor(+x.cooked); if (x.lastCooked) r.lastCooked = String(x.lastCooked); }
   return r;
 }
 function importData(obj) {
   if (!obj || typeof obj !== 'object') throw new Error('Неверный файл');
+  if (Array.isArray(obj.recipes) && obj.recipes.some(r => r && r.title && !r.name)) obj = { ...obj, recipes: obj.recipes.map(r => (r && r.title && !r.name ? convertBookRecipe(r) : r)) };
   let np = 0, nr = 0, ur = 0;
   if (obj.full && obj.products) {
     S = obj; load(); save(); return { full: true };
@@ -327,5 +406,5 @@ function exportData() { return JSON.stringify({ app: 'menuapp', full: true, ...S
 /* ============ Тестовый экспорт для Node ============ */
 if (typeof module !== 'undefined') {
   module.exports = { setState: s => { S = s; }, getState: () => S, defaultState, norm, findProduct, grams, recipeKbju, aggregate, fmtQty, shoppingList, rankByFridge,
-    addToFridge, consumeFromFridge, importData, rankSuggestions, seasonOfDate, isSeasonal, recipeSeason, toggleFav, markCooked, resetCooked, recipeById, cleanRecipe, mondayOf, dateKey, addDays, dayKbju, dayPlan, load };
+    addToFridge, consumeFromFridge, importData, convertBookRecipe, parseBookAmount, cleanIngName, rankSuggestions, seasonOfDate, isSeasonal, recipeSeason, toggleFav, markCooked, resetCooked, recipeById, cleanRecipe, mondayOf, dateKey, addDays, dayKbju, dayPlan, load };
 }
