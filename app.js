@@ -394,6 +394,11 @@ function importData(obj) {
     if (ex) Object.assign(ex, row); else { S.products.push({ id: uid(), ...row }); np++; }
   }
   for (const x of obj.recipes || []) {
+    if (x && x.name && !x.ingredients && Array.isArray(x.photos) && x.photos.length) { // только фото к уже загруженному рецепту
+      const ph = S.recipes.find(q => norm(q.name) === norm(x.name));
+      if (ph) { ph.photos = x.photos; ur++; }
+      continue;
+    }
     const r = cleanRecipe(x); if (!r) continue;
     const ex = S.recipes.find(q => norm(q.name) === norm(r.name));
     if (ex) { r.id = ex.id; Object.assign(ex, r); ur++; } else { S.recipes.push(r); nr++; }
