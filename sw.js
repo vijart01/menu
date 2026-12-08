@@ -1,4 +1,4 @@
-const CACHE = 'menu-v6';
+const CACHE = 'menu-v7';
 const FILES = ['./', './index.html', './style.css', './app.js', './ui.js', './products.js', './manifest.webmanifest', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting()));

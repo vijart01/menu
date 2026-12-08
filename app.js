@@ -353,6 +353,7 @@ function convertBookRecipe(b) {
     name: b.title || b.name, servings: b.servings || 1, time: b.time_min ? b.time_min + ' мин' : (b.time || ''), tags: [...new Set(tags)],
     steps: b.steps || [], note: [b.tips, b.variations ? 'Вариации: ' + b.variations : ''].filter(Boolean).join('\n'), ingredients: ings
   };
+  if (Array.isArray(b.photos) && b.photos.length) rec.photos = b.photos; // в приложении data-URL заменяются на id (ui.js)
   if (+k.kcal > 0) rec.book = { k: +k.kcal, p: +k.protein || 0, f: +k.fat || 0, c: +k.carbs || 0 };
   return rec;
 }
