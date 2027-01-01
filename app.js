@@ -34,8 +34,22 @@ function load() {
   }
   S.recipes = S.recipes || []; S.menu = S.menu || {}; S.fridge = S.fridge || [];
   S.shop = S.shop || { checked: {}, extra: [] }; S.settings = S.settings || { kcal: 2000 };
+  S.tagged = S.tagged || {};
+  if (!S.tagVer) { // разовый пересчёт тегов у уже сохранённых рецептов
+    for (const r of S.recipes) {
+      const sec = (r.tags || []).filter(t => SECTIONS.includes(t));
+      const onlyBreakfast = sec.length === 1 && sec[0] === 'завтрак';
+      if (onlyBreakfast) r.tags = r.tags.filter(t => t !== 'завтрак');
+      autoTags(r, onlyBreakfast ? 'завтрак' : '');
+      S.tagged[r.id] = 1;
+    }
+    S.tagVer = 1;
+  }
 }
-function save() { try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Не удалось сохранить: память заполнена'); } }
+function save() {
+  tagNewRecipes();
+  try { localStorage.setItem(KEY, JSON.stringify(S)); } catch (e) { toast('Не удалось сохранить: память заполнена'); }
+}
 
 /* ============ Продукты и единицы ============ */
 function findProduct(name) {
@@ -286,6 +300,59 @@ function rankSuggestions(opts) {
 }
 function rankByFridge() { return rankSuggestions({}); }
 
+/* ============ Авторазделы и автотеги ============ */
+const SECTIONS = MEALS.map(m => m[2]);
+const QUICK_MIN = 30;
+const RE_SOUP = /суп(?!ер)|борщ|(^| )щи( |$)|солянк|рассольник|(^| )уха( |$)|окрошк/;
+const RE_BREAKFAST = /(^| )каш[аиу]|овсян|гранол|мюсли|сырник|омлет|яичниц|ска?р[эе]мбл|шакшук|блин|оладь|панкейк|вафл|тост|глазунь|пашот|бенедикт|творожн\S* запеканк|запеканк\S* .*творо/;
+const RE_SNACK = /смузи|сэндвич|сендвич|бутерброд|брускетт|тост|хумус|паштет|намазк|печенье|маффин|кекс|батончик|десерт|коктейл|парфе|чипс/;
+const RE_SALAD = /салат|(^| )боул/;
+const RE_MAIN = /плов|паста|спагетти|ризотто|котлет|тефтел|гуляш|рагу|жаркое|стейк|курин|курица|индейк|говядин|свинин|рыб|лосос|треск|кревет/;
+
+function minutesOf(time) {
+  const s = norm(time).replace(',', '.');
+  const h = /(\d+(?:\.\d+)?)\s*ч/.exec(s), m = /(\d+)\s*мин/.exec(s);
+  if (h || m) return (h ? h[1] * 60 : 0) + (m ? +m[1] : 0);
+  return parseFloat(s) || 0;
+}
+function guessSections(r) {
+  const n = norm(r.name);
+  if (RE_SOUP.test(n)) return ['обед'];
+  const out = [];
+  if (RE_BREAKFAST.test(n)) out.push('завтрак');
+  if (RE_SNACK.test(n)) out.push('перекус');
+  if (out.length) return out;
+  if (RE_SALAD.test(n) || RE_MAIN.test(n)) return ['обед', 'ужин'];
+  return [];
+}
+// Разделы добавляются, только если не задано ни одного: ручной выбор важнее
+function autoTags(r, fallback) {
+  const tags = new Set(r.tags || []);
+  if (!SECTIONS.some(s => tags.has(s))) {
+    let found = guessSections(r);
+    if (!found.length && fallback) found = [fallback];
+    if (!found.length) {
+      const meat = (r.ingredients || []).some(i => (findProduct(i.name) || {}).cat === 'Мясо и рыба');
+      found = meat || recipeKbju(r).per.k >= 250 ? ['обед', 'ужин'] : ['перекус'];
+    }
+    found.forEach(s => tags.add(s));
+  }
+  const min = minutesOf(r.time);
+  if (min > 0 && min <= QUICK_MIN) tags.add('быстро');
+  if (/(^| )каш[аиу]|овсянк/.test(norm(r.name))) tags.add('каши');
+  r.tags = [...tags];
+  return r;
+}
+// Каждый новый рецепт обрабатывается один раз, дальше ваши правки не перезаписываются
+function tagNewRecipes() {
+  S.tagged = S.tagged || {};
+  for (const r of S.recipes || []) {
+    if (S.tagged[r.id]) continue;
+    autoTags(r);
+    S.tagged[r.id] = 1;
+  }
+}
+
 /* ============ Импорт рецептов в «книжном» формате ============ */
 // Формат: { recipes: [{ title, time_min, nutrition:{kcal,protein,fat,carbs}, ingredients:[{name, amount:"3 шт. (180 г)"}], steps:[], tips, variations }] }
 const NAME_MAP = [
@@ -345,8 +412,7 @@ function convertBookRecipe(b) {
     const names = !a && raw.includes(',') ? raw.split(/\s*,\s*/) : [raw]; // «Соль, перец — по вкусу»
     for (const nm of names) ings.push(a ? { name: cleanIngName(nm), amount: a.amount, unit: a.unit } : { name: cleanIngName(nm) });
   }
-  const tags = ['завтрак'].concat(Array.isArray(b.tags) ? b.tags : []);
-  if (+b.time_min > 0 && +b.time_min <= 15) tags.push('быстро');
+  const tags = Array.isArray(b.tags) ? b.tags.slice() : [];
   if (ings.some(x => /^яйц/.test(norm(x.name)))) tags.push('яйца');
   const k = b.nutrition || {};
   const rec = {
@@ -402,7 +468,8 @@ function importData(obj) {
     }
     const r = cleanRecipe(x); if (!r) continue;
     const ex = S.recipes.find(q => norm(q.name) === norm(r.name));
-    if (ex) { r.id = ex.id; Object.assign(ex, r); ur++; } else { S.recipes.push(r); nr++; }
+    if (ex) { r.id = ex.id; r.tags = ex.tags; Object.assign(ex, r); ur++; } // ваши правки тегов сохраняются
+    else { S.recipes.push(r); nr++; }
   }
   save();
   return { np, nr, ur };
@@ -412,5 +479,5 @@ function exportData() { return JSON.stringify({ app: 'menuapp', full: true, ...S
 /* ============ Тестовый экспорт для Node ============ */
 if (typeof module !== 'undefined') {
   module.exports = { setState: s => { S = s; }, getState: () => S, defaultState, norm, findProduct, grams, recipeKbju, aggregate, fmtQty, shoppingList, rankByFridge,
-    addToFridge, consumeFromFridge, importData, convertBookRecipe, parseBookAmount, cleanIngName, rankSuggestions, seasonOfDate, isSeasonal, recipeSeason, toggleFav, markCooked, resetCooked, recipeById, cleanRecipe, mondayOf, dateKey, addDays, dayKbju, dayPlan, load };
+    addToFridge, consumeFromFridge, importData, convertBookRecipe, parseBookAmount, cleanIngName, rankSuggestions, seasonOfDate, isSeasonal, recipeSeason, toggleFav, markCooked, resetCooked, recipeById, cleanRecipe, mondayOf, dateKey, addDays, dayKbju, dayPlan, load, autoTags };
 }
