@@ -168,6 +168,11 @@ function viewShop() {
 
 /* ----- Рецепты ----- */
 function viewRecipes() { return `<input id="rq" placeholder="Поиск рецепта" value="${esc(recQ)}" autocomplete="off" style="margin-bottom:8px"><div class="chips" id="rflt"></div><div class="chips" id="rtags"></div><div id="rlist"></div>`; }
+function tagLabels(r) {
+  const tags = r.tags || [];
+  const sorted = [...SECTIONS.filter(s => tags.includes(s)), ...tags.filter(t => !SECTIONS.includes(t))];
+  return sorted.length ? `<div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:6px">${sorted.map(t => `<span style="border:1px solid var(--bd);border-radius:10px;padding:1px 8px;font-size:12px;color:var(--mu)">${esc(t)}</span>`).join('')}</div>` : '';
+}
 function fillRecipeList() {
   const tags = [...new Set(S.recipes.flatMap(r => r.tags || []))].sort();
   $('#rflt').innerHTML = [['', 'Все'], ['fav', '♥ Любимые'], ['cooked', '✔ Готовил'], ['new', 'Ещё не готовил']].map(([v, l]) => `<button class="chip${recFlt === v ? ' on' : ''}" data-a="flt" data-v="${v}">${l}</button>`).join('');
@@ -177,7 +182,7 @@ function fillRecipeList() {
   if (!list.length) { $('#rlist').innerHTML = `<div class="empty">${S.recipes.length ? 'Ничего не найдено' : 'Рецептов пока нет.<br>Нажмите «＋ Рецепт» вверху или загрузите файл в разделе «Ещё» → «Импорт».'}</div>`; return; }
   $('#rlist').innerHTML = list.map(r => {
     const kb = recipeKbju(r);
-    return `<div class="card rc" data-a="openR" data-id="${r.id}">${thumb(r)}<div class="sp"><div class="b">${badges(r)}${esc(r.name)}</div><div class="mu">${r.time ? esc(r.time) + ' · ' : ''}${r.servings} порц. · на порцию:</div>${chips(kb.per)}${kb.missing.length ? `<div class="warn">⚠ КБЖУ неполное: нет данных по «${esc(kb.missing.slice(0, 3).join('», «'))}»${kb.missing.length > 3 ? ' и др.' : ''}</div>` : ''}</div></div>`;
+    return `<div class="card rc" data-a="openR" data-id="${r.id}">${thumb(r)}<div class="sp"><div class="b">${badges(r)}${esc(r.name)}</div><div class="mu">${r.time ? esc(r.time) + ' · ' : ''}${r.servings} порц. · на порцию:</div>${chips(kb.per)}${tagLabels(r)}${kb.missing.length ? `<div class="warn">⚠ КБЖУ неполное: нет данных по «${esc(kb.missing.slice(0, 3).join('», «'))}»${kb.missing.length > 3 ? ' и др.' : ''}</div>` : ''}</div></div>`;
   }).join('');
 }
 function recipeDetail(id, serv) {
