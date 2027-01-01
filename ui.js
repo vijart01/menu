@@ -206,20 +206,28 @@ function ingRow(i) {
   i = i || {};
   return `<div class="ing"><input class="i_n" list="plist" placeholder="Продукт" value="${esc(i.name || '')}" autocomplete="off"><input class="i_a" type="text" inputmode="decimal" placeholder="Кол." value="${i.amount > 0 ? esc(String(i.amount).replace('.', ',')) : ''}"><select class="i_u">${unitOptions(i.unit || 'г')}</select><button type="button" data-a="rmIng">✕</button></div>`;
 }
+function formTags() { return $('#f_tags').value.split(',').map(t => norm(t)).filter(Boolean); }
+function drawTagButtons() {
+  const box = $('#f_tagbtns'); if (!box) return;
+  const on = formTags();
+  const all = [...new Set([...SECTIONS, 'быстро', 'каши', ...S.recipes.flatMap(r => r.tags || []), ...on])];
+  box.innerHTML = all.map(t => `<button type="button" class="chip${on.includes(t) ? ' on' : ''}" data-a="ftag" data-t="${esc(t)}">${esc(t)}</button>`).join('');
+}
 function recipeForm(id, draft) {
   const r = draft || recipeById(id) || { servings: 2, ingredients: [{}, {}, {}], tags: [] };
   formPhotos = (r.photos || []).slice();
   modal(`<h2>${id ? 'Редактировать рецепт' : 'Новый рецепт'}</h2>
     <label>Название</label><input id="f_name" value="${esc(r.name || '')}">
     <div class="row"><div class="sp"><label>Порций</label><input id="f_serv" type="number" min="1" value="${r.servings || 2}"></div><div class="sp"><label>Время</label><input id="f_time" placeholder="30 мин" value="${esc(r.time || '')}"></div></div>
-    <label>Теги через запятую (завтрак, обед, ужин, перекус, быстро…)</label><input id="f_tags" value="${esc((r.tags || []).join(', '))}">
+    <label>Теги через запятую (завтрак, обед, ужин, перекус, быстро…)</label><input <label>Разделы и теги (нажмите на кнопку или впишите новый через запятую)</label><input id="f_tags" value="${esc((r.tags || []).join(', '))}">
+    <div class="chips" id="f_tagbtns" style="flex-wrap:wrap;margin-top:8px"></div>
     <label>Ингредиенты — на весь рецепт</label><div id="f_ings">${(r.ingredients && r.ingredients.length ? r.ingredients : [{}]).map(ingRow).join('')}</div>
     <button type="button" class="btn sec sm" data-a="addIng">＋ Ингредиент</button>
     <div class="card" id="f_kb" style="margin-top:12px"></div>
     <label>Фото блюда</label><div id="f_photos"></div><button type="button" class="btn sec sm" data-a="addPhoto">📷 Добавить фото</button><input type="file" id="f_photo" accept="image/*" multiple hidden>
     <label>Приготовление (каждый шаг с новой строки)</label><textarea id="f_steps">${esc(r.steps || '')}</textarea>
     <div class="hl" style="margin-top:14px"><button class="btn sec" data-a="closeModal">Отмена</button><button class="btn" data-a="saveRecipe" data-id="${id || ''}">Сохранить</button></div>`);
-  drawFormPhotos(); updateFormKbju();
+  drawFormPhotos(); updateFormKbju(); drawTagButtons();
 }
 function readRecipeForm() {
   return {
@@ -286,6 +294,11 @@ function productForm(id, name) {
 
 /* ---------- действия ---------- */
 const ACT = {
+  ftag: t => {
+    const tags = formTags(), v = t.dataset.t;
+    $('#f_tags').value = (tags.includes(v) ? tags.filter(x => x !== v) : [...tags, v]).join(', ');
+    drawTagButtons();
+  },
   flt: t => { recFlt = t.dataset.v; fillRecipeList(); },
   sugFlt: t => { S.settings.sugFilter = t.dataset.v; save(); render(); },
   togSeason: t => { S.settings.season = t.checked; save(); render(); },
@@ -442,6 +455,7 @@ document.addEventListener('input', e => {
   else if (id === 'prodq') { prodQ = e.target.value; fillProducts(); }
   else if (e.target.closest && (e.target.closest('#f_ings') || id === 'f_serv')) updateFormKbju();
 });
+document.addEventListener('input', e => { if (e.target.id === 'f_tags') drawTagButtons(); });
 $('#tabs').addEventListener('click', e => { const b = e.target.closest('button'); if (!b) return; tab = b.dataset.tab; render(); window.scrollTo(0, 0); });
 window.addEventListener('popstate', () => { if (modalPushed) { modalPushed = false; $('#modal').hidden = true; $('#sheet').innerHTML = ''; } });
 window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; if (tab === 'more') render(); });
